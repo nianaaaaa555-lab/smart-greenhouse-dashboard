@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Greenhouse Dashboard</title>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<style>
+  :root { --bg:#0f1623; --card:#18212f; --track:#2a3547; --txt:#e8edf5; --mut:#8a97ab;
+          --ok:#34d399; --warn:#fbbf24; --bad:#f87171; --blue:#60a5fa; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,Segoe UI,Arial,sans-serif; background:var(--bg); color:var(--txt); padding:16px; }
+  header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; max-width:1100px; margin:0 auto 16px; }
+  h1 { font-size:1.4rem; margin:0; }
+  .badge { padding:6px 14px; border-radius:20px; font-size:.85rem; font-weight:600; background:var(--track); }
+  .badge.on { background:#12382b; color:var(--ok); }
+  .badge.off { background:#3d1b1b; color:var(--bad); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; max-width:1100px; margin:0 auto 14px; }
+  .card { background:var(--card); border-radius:14px; padding:16px; text-align:center; transition:transform .2s; }
+  .card:hover { transform:translateY(-3px); }
+  .card h3 { margin:0 0 10px; font-size:.9rem; color:var(--mut); font-weight:600; }
+  .gauge { --p:0; --c:var(--ok); width:130px; height:130px; border-radius:50%; margin:0 auto;
+           background:conic-gradient(var(--c) calc(var(--p)*1%), var(--track) 0); display:grid; place-items:center;
+           transition:background .5s; }
+  .gauge span { width:100px; height:100px; border-radius:50%; background:var(--card); display:grid; place-items:center;
+                font-size:1.4rem; font-weight:700; }
+  .big { font-size:2rem; font-weight:700; margin:18px 0 6px; }
+  .pill { display:inline-block; padding:4px 12px; border-radius:12px; font-weight:600; font-size:.9rem; }
+  .chart-card { max-width:1100px; margin:0 auto; background:var(--card); border-radius:14px; padding:16px; }
+  .chart-card canvas { max-height:320px; }
+  footer { max-width:1100px; margin:10px auto 0; color:var(--mut); font-size:.8rem; text-align:right; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🌱 Smart Greenhouse</h1>
+  <span id="conn" class="badge off">Offline</span>
+</header>
+
+<div class="grid">
+  <div class="card"><h3>🌡️ Temperature</h3><div class="gauge" id="g-temp"><span>--</span></div></div>
+  <div class="card"><h3>💧 Air humidity</h3><div class="gauge" id="g-hum"><span>--</span></div></div>
+  <div class="card"><h3>🪴 Soil moisture</h3><div class="gauge" id="g-soil"><span>--</span></div></div>
+  <div class="card"><h3>☀️ Light</h3><div class="gauge" id="g-light"><span>--</span></div></div>
+</div>
+
+<div class="grid">
+  <div class="card"><h3>System status</h3><div class="big" id="status">--</div></div>
+  <div class="card"><h3>Irrigation</h3><div class="big" id="irrig">--</div></div>
+  <div class="card"><h3>Last update</h3><div class="big" id="last" style="font-size:1.4rem">--</div></div>
+</div>
+
+<div class="chart-card"><canvas id="chart"></canvas></div>
+<footer id="dev">Device: --</footer>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyCmmFEp4EI16PZ2PTIp4IorqIrFUKl4NWA",
+  authDomain: "ghofrane-iot.firebaseapp.com",
+  databaseURL: "https://ghofrane-iot-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "ghofrane-iot",
+  storageBucket: "ghofrane-iot.firebasestorage.app",
+  messagingSenderId: "721625284100",
+  appId: "1:721625284100:web:92586abe2179bc07afbf51",
+  measurementId: "G-FDT6E6Z6ZF"
+};
+
+firebase.initializeApp(firebaseConfig);
+const ref = firebase.database().ref("sensor_data/greenhouse");
+
+const COLORS = { ok:"#34d399", warn:"#fbbf24", bad:"#f87171", blue:"#60a5fa" };
+const $ = id => document.getElementById(id);
+
+function setGauge(id, value, unit, color, max = 100) {
+  const g = $(id);
+  g.style.setProperty("--p", value == null ? 0 : Math.min(100, value / max * 100));
+  g.style.setProperty("--c", color);
+  g.querySelector("span").textContent = value == null ? "--" : value + unit;
+}
+const tempColor = t => t == null ? COLORS.bad : (t > 35 || t < 10) ? COLORS.bad : (t > 30 || t < 15) ? COLORS.warn : COLORS.ok;
+const humColor  = h => h == null ? COLORS.bad : (h < 30 || h > 85) ? COLORS.bad : (h < 40 || h > 75) ? COLORS.warn : COLORS.ok;
+const soilColor = s => s < 30 ? COLORS.bad : s < 45 ? COLORS.warn : COLORS.ok;
+
+// Chart
+const chart = new Chart($("chart"), {
+  type: "line",
+  data: { labels: [], datasets: [
+    { label: "Temperature (°C)", data: [], borderColor: "#f87171", tension: .3 },
+    { label: "Humidity (%)",     data: [], borderColor: "#60a5fa", tension: .3 },
+    { label: "Soil (%)",         data: [], borderColor: "#34d399", tension: .3 }
+  ]},
+  options: { animation: false, responsive: true,
+    plugins: { legend: { labels: { color: "#e8edf5" } } },
+    scales: { x: { ticks: { color: "#8a97ab" } }, y: { ticks: { color: "#8a97ab" }, grid: { color: "#2a3547" } } } }
+});
+
+let lastReceived = 0;
+
+// Real-time listener
+ref.on("value", snap => {
+  const d = snap.val();
+  if (!d) return;
+  lastReceived = Date.now();
+  const s = d.sensors || {};
+
+  setGauge("g-temp", s.temperature_c, "°C", tempColor(s.temperature_c), 50);
+  setGauge("g-hum",  s.humidity_pct, "%",  humColor(s.humidity_pct));
+  setGauge("g-soil", s.soil_pct, "%", soilColor(s.soil_pct));
+  setGauge("g-light", s.light_pct, "%", COLORS.blue);
+
+  const st = $("status");
+  st.textContent = d.status;
+  st.style.color = d.status === "OK" ? COLORS.ok : d.status === "ALERTE" ? COLORS.warn : COLORS.bad;
+
+  const ir = $("irrig");
+  const on = d.actuators && d.actuators.irrigation;
+  ir.textContent = on ? "💦 ON" : "OFF";
+  ir.style.color = on ? COLORS.blue : "#8a97ab";
+
+  const now = new Date().toLocaleTimeString();
+  $("last").textContent = now;
+  $("dev").textContent = "Device: " + d.device_id + " · uptime " + d.uptime_s + " s";
+
+  // update chart (keep last 30 points)
+  const ds = chart.data.datasets;
+  chart.data.labels.push(now);
+  ds[0].data.push(s.temperature_c); ds[1].data.push(s.humidity_pct); ds[2].data.push(s.soil_pct);
+  if (chart.data.labels.length > 30) { chart.data.labels.shift(); ds.forEach(x => x.data.shift()); }
+  chart.update();
+});
+
+// Online / offline indicator (no data for 10 s = offline)
+setInterval(() => {
+  const online = Date.now() - lastReceived < 10000;
+  const c = $("conn");
+  c.textContent = online ? "● Online" : "Offline";
+  c.className = "badge " + (online ? "on" : "off");
+}, 1000);
+</script>
+</body>
+</html>
